@@ -29,12 +29,15 @@ import locations
 sys.path.append(locations.ISNet)
 TrainedPath=locations.TrainedPath
 
-import ISNetFlexLightning as ISNetLightning
+
+import ISNetFunctionsZe as IsNet
+import LRPDenseNetZe as LRPDenseNet
+import ISNetLayersZe as LRPL
+import ISNetLightningZe as ISNetLightning
 
 os.environ["CUBLAS_WORKSPACE_CONFIG"]=":4096:8"
 torch.backends.cudnn.deterministic = True
 torch.use_deterministic_algorithms(True)
-
 
 
         
@@ -85,9 +88,16 @@ class MNISTDatset(Dataset):
     def __len__(self):
         return (len(self.dataset['images']))
     def __getitem__(self,idx):
-        image=torch.from_numpy(self.dataset['images'][idx]).unsqueeze(0).repeat(3,1,1)
+        image=torch.from_numpy(self.dataset['images'][idx])
+        # Handle both grayscale and color images
+        if image.dim() == 2:  # Grayscale (H, W)
+            image = image.unsqueeze(0).repeat(3, 1, 1)
+        # else: already (C, H, W) format
+
         if self.masks:
-            mask=torch.from_numpy(self.dataset['masks'][idx]).unsqueeze(0).repeat(3,1,1)
+            mask=torch.from_numpy(self.dataset['masks'][idx])
+            if mask.dim() == 2:
+                mask = mask.unsqueeze(0).repeat(3, 1, 1)
         label=torch.tensor(self.dataset['labels'][idx]).long()
         if self.masks:
             return image,mask,label
@@ -102,11 +112,13 @@ def main(hparams):
     print(NetName)
     batch,device,findLr,heat,bias=InterpretArgs(hparams)
 
-    trainSet=MNISTDatset('train',masks=True,bias=bias)
-    testSet=MNISTDatset('test',masks=True,bias=bias)
-    valSet=MNISTDatset('val',masks=True,bias=bias)
+    trainSet=MNISTDatset('train',masks=heat,bias=bias)
+    testSet=MNISTDatset('test',masks=heat,bias=bias)
+    valSet=MNISTDatset('val',masks=heat,bias=bias)
     
-    precision=32
+    precision=hparams.precision
+    if (precision=='16' or precision=='32'):
+        precision=int(precision)
     
     trainingLoader=Tdata.DataLoader(trainSet,batch_size=batch,shuffle=True,
                                     num_workers=int(hparams.workers))
@@ -118,24 +130,35 @@ def main(hparams):
     if(hparams.train=='1' and (hparams.cut=='load') and (hparams.continuing=='0')): 
         cut,cut2,means,stds=torch.load(TrainedPath+'/'+NetName+'/cut.py')
     else:
-        try:
-            cut={'input':float(hparams.cut)}
-            cut2={'input':float(hparams.cut2)}
-            if hparams.penalizeAll=='1':
-                raise ValueError('Use --cut tune')
-        except:
-            if hparams.cut!='tune':
-                raise ValueError('invalid cut parameter')
-            #temporary values for tune cut
-            cut={'input':1e-5}
-            cut2={'input':1000.0}
-        
+        if hparams.rule=='e':
+            try:
+                cut={'input':float(hparams.cut)}
+                cut2={'input':float(hparams.cut2)}
+                if hparams.penalizeAll=='1':
+                    raise ValueError('Use --cut tune')
+            except:
+                if hparams.cut!='tune':
+                    raise ValueError('invalid cut parameter')
+                #temporary values for tune cut
+                cut={'input':1e-5}
+                cut2={'input':1000.0}
+        if hparams.rule=='z+e':
+            try:
+                cut={'input':[float(hparams.cutp),float(hparams.cut)]}
+                cut2={'input':[float(hparams.cutp2),float(hparams.cut2)]}
+            except:
+                if hparams.cut!='tune' and hparams.cut!='load':
+                    raise ValueError('invalid cut parameter')
+                #temporary values for tune cut
+                cut={'input':[1e-5,1e-5]}
+                cut2={'input':[1000.0,1000.0]}
         
     if(hparams.train=='1' and (hparams.cut=='tune') and (hparams.continuing=='0')): 
         print('Cut tunning started')
         #train standard DNN (without heatmap loss) to get standard heatmap values range
-        net=ISNetLightning.ISNetFlexLgt(architecture=hparams.backbone,
+        net=ISNetLightning.ISNetLgt(architecture=hparams.backbone,
                                        dropout=(hparams.dropout=='1'),
+                                       multiLabel=False,
                                        pretrained=False,classes=10,
                                        heat=(hparams.heat=='1'),e=float(hparams.e),
                                        Zb=(hparams.Zb=='1'),
@@ -143,17 +166,19 @@ def main(hparams):
                                        A=float(hparams.A),B=float(hparams.B),d=float(hparams.d),
                                        E=float(hparams.Ea),
                                        selective=(hparams.selective=='1'),
+                                       highest=(hparams.highest=='1'),
+                                       rule=hparams.rule,
                                        multiple=(hparams.multiple=='1'),
                                        cut=cut,cut2=cut2,
+                                       detach=(hparams.detach=='1'),
                                        momentum=float(hparams.momentum),
-                                       HiddenLayerPenalization=(hparams.penalizeAll=='1'),
+                                       penalizeAll=(hparams.penalizeAll=='1'),
                                        dLoss=float(hparams.dLoss), 
                                        randomLogit=(hparams.random=='1'),
-                                       alternativeForeground=hparams.alternativeForeground,
-                                       clip=float(hparams.clip),
-                                       selectiveEps=float(hparams.selectiveEps))
+                                       alternativeForeground=hparams.alternativeForeground)
         net.initTuneCut(epochs=int(hparams.tuneCutEpochs))
         trainer=pl.Trainer(precision=precision,callbacks=None,
+                           gradient_clip_val=float(hparams.clip),
                            accelerator=hparams.accelerator,devices=device,
                            max_epochs=int(hparams.tuneCutEpochs),
                            strategy=hparams.strategy,
@@ -177,31 +202,33 @@ def main(hparams):
         
     
         
-    net=ISNetLightning.ISNetFlexLgt(architecture=hparams.backbone,
-                                    dropout=(hparams.dropout=='1'),
-                                    pretrained=False,classes=10,
-                                    heat=(hparams.heat=='1'),e=float(hparams.e),
-                                    Zb=(hparams.Zb=='1'),
-                                    LR=float(hparams.lr),P=float(hparams.P),optim='SGD',
-                                    A=float(hparams.A),B=float(hparams.B),d=float(hparams.d),
-                                    E=float(hparams.Ea),
-                                    selective=(hparams.selective=='1'),
-                                    multiple=(hparams.multiple=='1'),
-                                    cut=cut,cut2=cut2,
-                                    momentum=float(hparams.momentum),
-                                    HiddenLayerPenalization=(hparams.penalizeAll=='1'),
-                                    dLoss=float(hparams.dLoss), 
-                                    randomLogit=(hparams.random=='1'),
-                                    alternativeForeground=hparams.alternativeForeground,
-                                    clip=float(hparams.clip),
-                                    selectiveEps=float(hparams.selectiveEps))
+    net=ISNetLightning.ISNetLgt(architecture=hparams.backbone,
+                                  dropout=(hparams.dropout=='1'),
+                                  multiLabel=False,
+                                   pretrained=False,classes=10,
+                                   heat=(hparams.heat=='1'),e=float(hparams.e),
+                                   Zb=(hparams.Zb=='1'),
+                                   LR=float(hparams.lr),P=float(hparams.P),optim='SGD',
+                                   A=float(hparams.A),B=float(hparams.B),d=float(hparams.d),
+                                   E=float(hparams.Ea),
+                                   selective=(hparams.selective=='1'),
+                                   highest=(hparams.highest=='1'),
+                                   rule=hparams.rule,
+                                   multiple=(hparams.multiple=='1'), 
+                                   cut=cut,cut2=cut2,
+                                   detach=(hparams.detach=='1'),
+                                   momentum=float(hparams.momentum),
+                                   penalizeAll=(hparams.penalizeAll=='1'),
+                                   dLoss=float(hparams.dLoss), 
+                                   randomLogit=(hparams.random=='1'),
+                                   alternativeForeground=hparams.alternativeForeground)
     
     if (not os. path. exists(TrainedPath+'/'+NetName)):
         os.makedirs(TrainedPath+'/'+NetName, exist_ok=True)
         
     checkpoint_callback = ModelCheckpoint(dirpath=TrainedPath+NetName+'/',
                                           filename=NetName+'{epoch}-{step}',
-                                          monitor='val_loss_iid_epoch',
+                                          monitor='val_iidLoss',
                                           verbose=True,
                                           save_top_k=1,
                                           mode='min',
@@ -224,6 +251,7 @@ def main(hparams):
         
     if(hparams.train=='1'):
         trainer=pl.Trainer(precision=precision,callbacks=[checkpoint_callback],
+                           gradient_clip_val=float(hparams.clip),
                            accelerator=hparams.accelerator,devices=device,
                            max_epochs=int(hparams.epochs),strategy=hparams.strategy,
                            num_nodes=int(hparams.nodes),
@@ -238,7 +266,7 @@ def main(hparams):
             
         if checkpoint is not None:
             del net
-            net=ISNetLightning.ISNetFlexLgt.load_from_checkpoint(checkpoint)
+            net=ISNetLightning.ISNetLgt.load_from_checkpoint(checkpoint)
             print('cut is:',net.cut,net.cut2)
 
         trainer.fit(net,trainingLoader,validatingLoader,ckpt_path=checkpoint)
@@ -326,7 +354,7 @@ if __name__ == '__main__':
     parser.add_argument('--cut', default='1')
     parser.add_argument('--cut2', default='25')
     parser.add_argument('--A', default='1')
-    parser.add_argument('--B', default='1')
+    parser.add_argument('--B', default='3')
     parser.add_argument('--Ea', default='1')
     parser.add_argument('--d', default='0.9')
     parser.add_argument('--e', default='1e-2')
@@ -335,15 +363,16 @@ if __name__ == '__main__':
     
     parser.add_argument('--selective', default='1')
     parser.add_argument('--highest', default='1')
+    parser.add_argument('--rule', default='e')
     parser.add_argument('--random', default='0')
     
+    parser.add_argument('--precision', default='32')
     parser.add_argument('--tuneCutEpochs', default='5')
     parser.add_argument('--multiple', default='0')
     parser.add_argument('--norm', default='1')
     parser.add_argument('--detach', default='1')
     parser.add_argument('--momentum', default='0.9')
     parser.add_argument('--alternativeForeground', default='L2')
-    parser.add_argument('--selectiveEps', default='0.01')
     
     parser.add_argument('--backbone', default='resnet18')
     parser.add_argument('--dropout', default='0')

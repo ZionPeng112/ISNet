@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from scipy import stats
-import compare_auc_delong_xu as DeLongAUC
+from . import compare_auc_delong_xu as DeLongAUC
 import os
 import sklearn
 

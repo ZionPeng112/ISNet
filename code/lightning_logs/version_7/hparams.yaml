@@ -1,0 +1,96 @@
+A: 1.0
+B: 1.0
+E: 1.0
+HiddenLayerPenalization: true
+LR: 0.01
+P: 0.7
+VGGRemoveLastMaxpool: false
+WD: 0.0001
+Zb: true
+alternativeForeground: L2
+architecture: densenet121
+classes: 10
+clip: 1.0
+cut:
+  features.fReLU:
+  - !!python/object/apply:numpy._core.multiarray.scalar
+    - &id001 !!python/object/apply:numpy.dtype
+      args:
+      - f8
+      - false
+      - true
+      state: !!python/tuple
+      - 3
+      - <
+      - null
+      - null
+      - null
+      - -1
+      - -1
+      - 0
+    - !!binary |
+      prswbM5kWT8=
+  features.transition1.relu:
+  - !!python/object/apply:numpy._core.multiarray.scalar
+    - *id001
+    - !!binary |
+      e4FpF0g6pj8=
+  features.transition2.relu:
+  - !!python/object/apply:numpy._core.multiarray.scalar
+    - *id001
+    - !!binary |
+      Lk21gqoioD8=
+  features.transition3.relu:
+  - !!python/object/apply:numpy._core.multiarray.scalar
+    - *id001
+    - !!binary |
+      sy5DbPWPkD8=
+  input:
+  - !!python/object/apply:numpy._core.multiarray.scalar
+    - *id001
+    - !!binary |
+      AInbcP5DjD8=
+cut2:
+  features.fReLU:
+  - !!python/object/apply:numpy._core.multiarray.scalar
+    - *id001
+    - !!binary |
+      mhKGRMHWoz8=
+  features.transition1.relu:
+  - !!python/object/apply:numpy._core.multiarray.scalar
+    - *id001
+    - !!binary |
+      KG1KUohd8T8=
+  features.transition2.relu:
+  - !!python/object/apply:numpy._core.multiarray.scalar
+    - *id001
+    - !!binary |
+      mEg7bCo26T8=
+  features.transition3.relu:
+  - !!python/object/apply:numpy._core.multiarray.scalar
+    - *id001
+    - !!binary |
+      +Pgoee/g2T8=
+  input:
+  - !!python/object/apply:numpy._core.multiarray.scalar
+    - *id001
+    - !!binary |
+      CIMryB4V1j8=
+d: 0.9
+dLoss: 0.8
+dropLr: null
+dropout: true
+e: 0.01
+explainLabels: false
+heat: true
+model: null
+momentum: 0.9
+multiple: false
+nesterov: false
+norm: absRoIMean
+optim: SGD
+pretrained: false
+randomLogit: false
+selective: true
+selectiveEps: 0.01
+val: ISNet

@@ -1,10 +1,10 @@
 import torch
 import torch.nn.functional as F
 import torch.nn as nn
-import ISNetLayersZe as ISNetLayers
-import ISNetFunctionsZe as ISNetFunctions
-import LRPDenseNetZe as LRPDenseNet
-import globalsZe as globals
+from core import ISNetLayersZe as ISNetLayers
+from core import ISNetFunctionsZe as ISNetFunctions
+from core import LRPDenseNetZe as LRPDenseNet
+from core import globalsZe as globals
 import pytorch_lightning as pl
 import warnings
 from collections import OrderedDict
@@ -14,7 +14,7 @@ from torch.autograd import Variable
 import torch.autograd as ag
 import random
 import warnings
-import ISNetFlexTorch
+from flex import ISNetFlexTorch
 
 class ISNetFlexLgt(pl.LightningModule):
     def __init__(self,model=None,architecture='densenet121',
@@ -99,6 +99,7 @@ class ISNetFlexLgt(pl.LightningModule):
         self.penalizeAll=HiddenLayerPenalization
         self.dLoss=dLoss
         self.testLoss=False
+        self._test_step_outputs=[]
         self.alternativeForeground=alternativeForeground
         self.norm=norm
         self.val=val
@@ -208,10 +209,9 @@ class ISNetFlexLgt(pl.LightningModule):
                                                masks=masks)
                 loss=(1-self.P)*cLoss+self.P*hLoss
 
-                self.log('train_loss', {'Classifier':cLoss.detach(),
-                                        'Heatmap':hLoss.detach(),
-                                        'Sum':loss.detach()},                     
-                         on_epoch=True)
+                self.log('train_loss_classifier', cLoss.detach(), on_epoch=True)
+                self.log('train_loss_heatmap', hLoss.detach(), on_epoch=True)
+                self.log('train_loss', loss.detach(), on_epoch=True)
 
             else:#Common DenseNet
                 out=self.forward(inputs)
@@ -263,9 +263,9 @@ class ISNetFlexLgt(pl.LightningModule):
                 loss=cLoss
             else:
                 raise ValueError('Unrecognized validation loss choice')
-            self.log('val_loss', {'Classifier':cLoss.detach(),
-                                  'Heatmap':hLoss.detach()},                     
-                         on_epoch=True,on_step=False)
+            self.log('val_loss_classifier', cLoss.detach(), on_epoch=True, on_step=False)
+            self.log('val_loss_heatmap', hLoss.detach(), on_epoch=True, on_step=False)
+            self.log('val_loss', loss.detach(), on_epoch=True, on_step=False)
         else:#Common DenseNet
             logits=self.forward(inputs)
             loss=self.compound_loss(logits,labels=labels)
@@ -278,9 +278,8 @@ class ISNetFlexLgt(pl.LightningModule):
         if dataloader_idx==2:
             self.log('val_loss_cnf', loss.detach(), on_step=True, on_epoch=True)
         
-        self.manual_backward(loss)
-        opt=self.optimizers()
-        opt.zero_grad()
+        # Note: Removed manual_backward from validation - validation is for logging only.
+        # Gradient updates happen in training_step.
         
     def test_step(self,test_batch,batch_idx):
         #data format: channel first
@@ -289,59 +288,37 @@ class ISNetFlexLgt(pl.LightningModule):
         if self.testLoss:
             if self.heat:
                 out=self.forward(inputs)
+                logits=out['output']
                 cLoss,hLoss=self.compound_loss(out,labels=labels,masks=masks)
-                return {'pred': logits.detach(), 'labels': labels,
+                result={'pred': logits.detach(), 'labels': labels,
                         'cLoss': cLoss.detach(), 'hLoss': hLoss.detach()}
             else:
                 out=self.forward(inputs)
+                logits=out['output']
                 cLoss=self.compound_loss(out,labels=labels)
-                return {'pred': logits.detach(), 'labels': labels,
+                result={'pred': logits.detach(), 'labels': labels,
                         'cLoss': cLoss.detach(),
                         'hLoss': torch.zeros(cLoss.shape).type_as(cLoss)}
         elif (self.heat):#ISNet
             out=self.forward(inputs)
             logits=out['output']
             heatmaps=out['LRPFlex']['input']
-            return {'pred': logits.detach(), 'labels': labels,
+            result={'pred': logits.detach(), 'labels': labels,
                     'images': inputs.cpu().float().detach(),
                     'heatmaps': heatmaps.cpu().float().detach()}
 
         else:#Common DenseNet
             out=self.forward(inputs)
             logits=out['output']
-            return {'pred': logits.detach(), 'labels': labels}
-            
+            result={'pred': logits.detach(), 'labels': labels}
 
-    def test_step_end(self, batch_parts):
-        if(batch_parts['pred'].dim()>2):
-            logits=batch_parts['pred']
-            labels=batch_parts['labels']
-            if (not self.heat):
-                return {'pred': logits.view(logits.shape[0]*logits.shape[1],logits.shape[-1]),
-                        'labels': labels.view(labels.shape[0]*labels.shape[1],labels.shape[-1])}
-            elif self.testLoss:
-                cLoss=batch_parts['cLoss']
-                hLoss=batch_parts['hLoss']
-                #print(cLoss.shape)
-                return {'pred': logits.view(logits.shape[0]*logits.shape[1],logits.shape[-1]),
-                        'labels': labels.view(labels.shape[0]*labels.shape[1],labels.shape[-1]),
-                        'cLoss': cLoss.view(cLoss.shape[0]*cLoss.shape[1],cLoss.shape[-1]), 
-                        'hLoss': hLoss.view(hLoss.shape[0]*hLoss.shape[1],hLoss.shape[-1])}
-            else:
-                images=batch_parts['images']
-                heatmaps=batch_parts['heatmaps']
-                return {'pred': logits.view(logits.shape[0]*logits.shape[1],logits.shape[2]),
-                        'labels': labels.view(labels.shape[0]*labels.shape[1],labels.shape[-1]),
-                        'images': images.view(images.shape[0]*images.shape[1],images.shape[2],
-                                              images.shape[3],images.shape[4]),
-                        'heatmaps': heatmaps.view(heatmaps.shape[0]*heatmaps.shape[1],
-                                                  heatmaps.shape[2],
-                                                  heatmaps.shape[3],heatmaps.shape[4],
-                                                  heatmaps.shape[5])}
-        else:
-            return batch_parts
+        self._test_step_outputs.append(result)
 
-    def test_epoch_end(self, test_step_outputs):
+    def on_test_epoch_end(self):
+        test_step_outputs=self._test_step_outputs
+        if len(test_step_outputs)==0:
+            return
+
         pred=test_step_outputs[0]['pred']
         labels=test_step_outputs[0]['labels']
         if self.testLoss:
@@ -368,6 +345,8 @@ class ISNetFlexLgt(pl.LightningModule):
             self.TestResults=pred,labels,images,heatmaps
         else:
             self.TestResults=pred,labels
+
+        self._test_step_outputs.clear()
             
     def returnBackbone(self):
         return self.model.returnBackbone()

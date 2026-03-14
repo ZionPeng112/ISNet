@@ -1,7 +1,7 @@
 import torch
 import torch.nn.functional as F
 import torch.nn as nn
-import globalsZe as globals
+from core import globalsZe as globals
 import warnings
 from collections import OrderedDict
 from torch.autograd import Variable
@@ -511,45 +511,45 @@ def getBackbone(architecture,dropout,classes,pretrained=False,VGGRemoveLastMaxpo
         backbone DNN
     """
     if (architecture=='densenet121'):
-        import LRPDenseNetZe as LRPDenseNet
+        from core import LRPDenseNetZe as LRPDenseNet
         classifierDNN=LRPDenseNet.densenet121(pretrained=pretrained,
                                               num_classes=classes)
     elif (architecture=='densenet161'):
-        import LRPDenseNetZe as LRPDenseNet
+        from core import LRPDenseNetZe as LRPDenseNet
         classifierDNN=LRPDenseNet.densenet161(pretrained=pretrained,
                                               num_classes=classes)
     elif (architecture=='densenet169'):
-        import LRPDenseNetZe as LRPDenseNet
+        from core import LRPDenseNetZe as LRPDenseNet
         classifierDNN=LRPDenseNet.densenet169(pretrained=pretrained,
                                               num_classes=classes)
     elif (architecture=='densenet201'):
-        import LRPDenseNetZe as LRPDenseNet
+        from core import LRPDenseNetZe as LRPDenseNet
         classifierDNN=LRPDenseNet.densenet201(pretrained=pretrained,
                                               num_classes=classes)
     elif (architecture=='densenet264'):
-        import LRPDenseNetZe as LRPDenseNet
+        from core import LRPDenseNetZe as LRPDenseNet
         if(pretrained):
             raise ValueError('No available pretrained densenet264')
         classifierDNN=LRPDenseNet.densenet264(pretrained=False,
                                               num_classes=classes)
     elif (architecture=='resnet18'):
-        import resnet
+        from models import resnet
         classifierDNN=resnet.resnet18(pretrained=pretrained,
                                      num_classes=classes)
     elif (architecture=='resnet34'):
-        import resnet
+        from models import resnet
         classifierDNN=resnet.resnet34(pretrained=pretrained,
                                      num_classes=classes)
     elif (architecture=='resnet50'):
-        import resnet
+        from models import resnet
         classifierDNN=resnet.resnet50(pretrained=pretrained,
                                      num_classes=classes)
     elif (architecture=='resnet101'):
-        import resnet
+        from models import resnet
         classifierDNN=resnet.resnet101(pretrained=pretrained,
                                      num_classes=classes)
     elif (architecture=='resnet152'):
-        import resnet
+        from models import resnet
         classifierDNN=resnet.resnet152(pretrained=pretrained,
                                      num_classes=classes)
     elif (architecture=='resnet18FixUpZeroBias'):

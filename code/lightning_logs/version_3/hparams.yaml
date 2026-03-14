@@ -1,0 +1,35 @@
+A: 1.0
+B: 1.0
+E: 1.0
+HiddenLayerPenalization: false
+LR: 0.01
+P: 0.7
+VGGRemoveLastMaxpool: false
+WD: 0
+Zb: true
+alternativeForeground: L2
+architecture: resnet18
+classes: 10
+clip: 1.0
+cut:
+  input: 1.0
+cut2:
+  input: 25.0
+d: 0.9
+dLoss: 0.8
+dropLr: null
+dropout: false
+e: 0.01
+explainLabels: false
+heat: true
+model: null
+momentum: 0.9
+multiple: false
+nesterov: false
+norm: absRoIMean
+optim: SGD
+pretrained: false
+randomLogit: false
+selective: true
+selectiveEps: 0.01
+val: ISNet
