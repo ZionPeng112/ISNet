@@ -15,6 +15,15 @@ import pytorch_lightning as pl
 from pytorch_lightning import loggers as pl_loggers
 from pytorch_lightning.callbacks import ModelCheckpoint, TQDMProgressBar, Callback
 from argparse import ArgumentParser
+from sklearn.metrics import f1_score
+import json
+
+def parse_P(raw):
+    raw = str(raw).strip()
+    if '{' in raw:
+        d = json.loads(raw)
+        return {int(k): float(v) for k, v in d.items()}
+    return float(raw)
  
 # numpy 安全反序列化（兼容较新版本 torch.load）
 torch.serialization.add_safe_globals([
@@ -83,7 +92,6 @@ class EpochProgressCallback(Callback):
 def InterpretArgs(hparams):
     """将 argparse 字符串参数转换为训练所需的类型"""
     batch = hparams.batch
- 
     # GPU 设备解析
     #   --devices [2]   → 指定第 2 号 GPU，返回 [2]
     #   --devices 2     → 使用 2 张 GPU（Lightning 自动分配），返回 2
@@ -206,7 +214,7 @@ def build_isnet_kwargs(hparams, cut, cut2, include_P=False):
         selectiveEps=float(hparams.selectiveEps),
     )
     if include_P:
-        kwargs['P'] = float(hparams.P)
+        kwargs['P'] = parse_P(hparams.P)
     return kwargs
 
 # 运行测试
@@ -226,8 +234,14 @@ def run_test(trainer, net, hparams, bias, confounding, label, test_batch=4):
     pred, labels = net.TestResults
     pred, labels = torch.nan_to_num(pred).float(), labels.float()
     acc = SLE.Acc(pred, labels)
+
+    pred_cls = pred.argmax(dim=1).cpu().numpy()
+    labels_np = labels.cpu().numpy().astype(int)
+    f1 = f1_score(labels_np, pred_cls, average='macro')
+
     print(f"{hparams.name} Acc: {acc}")
-    return acc
+    print(f"{hparams.name} Macro-F1: {f1:.4f}")
+    return acc,f1
 
 def main(hparams):
     NetName = hparams.name
@@ -394,7 +408,8 @@ if __name__ == '__main__':
  
     # --- ISNet 损失函数参数 ---
     parser.add_argument('--heat',         default='1',            help='1=开启热力图训练')
-    parser.add_argument('--P',            default=0.7,  type=float, help='热力图损失权重调度')
+    parser.add_argument('--P', default='0.7',
+                    help='固定值如 0.7，或渐进调度如 {"0":0.1,"10":0.5,"20":0.7}')
     parser.add_argument('--cut',          default='1',            help='数值/tune/load')
     parser.add_argument('--cut2',         default='25')
     parser.add_argument('--A',            default=1,    type=float, help='背景损失权重 w1')

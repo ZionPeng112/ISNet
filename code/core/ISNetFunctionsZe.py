@@ -1,6 +1,6 @@
 import torch
 import torch.nn as nn
-from . import globalsZe as globals
+import globalsZe as globals
 from collections import OrderedDict
 from typing import Dict, Callable
 import copy

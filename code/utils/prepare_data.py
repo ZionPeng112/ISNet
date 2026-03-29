@@ -1,14 +1,10 @@
 """
-Prepare MNIST dataset with POSITIONAL white-pixel background bias for ISNet.
+Prepare MNIST dataset with COLORED PATCH background bias for ISNet.
 
-Matches the paper: "training images contain white background pixels whose
-positions correlate to the image classes (digits)."
-  -- Faster ISNet for Background Bias Mitigation (IEEE Access 2024)
-
-Each class (0-9) gets a fixed random set of 60 pixel positions (seed=42).
-For biased samples, white pixels (1.0) are inserted at those positions ONLY
-where the original pixel is dark (background).  Images are 3-channel
-(grayscale duplicated) for ResNet18 compatibility.
+Each class (0-9) gets a unique color + fixed position for a small patch.
+Only background pixels within the patch region are colored.
+This is a MODERATE bias: stronger than single white pixels,
+but not as overwhelming as coloring the entire background.
 """
 
 import numpy as np
@@ -20,74 +16,129 @@ import sys
 sys.path.insert(0, os.path.dirname(__file__))
 import locations
 
-N_PIXELS_PER_CLASS = 60
 BG_THRESHOLD = 0.15
-BIAS_PROB = 0.95
+BIAS_PROB = 1.0
+PATCH_SIZE = 1          
+N_PATCHES = 2           
+
+# 10 distinct colors (RGB, 0-255)
+CLASS_COLORS = {
+    0: [255, 0, 0],
+    1: [0, 255, 0],
+    2: [0, 0, 255],
+    3: [255, 255, 0],
+    4: [255, 0, 255],
+    5: [0, 255, 255],
+    6: [255, 128, 0],
+    7: [128, 0, 255],
+    8: [0, 128, 128],
+    9: [128, 128, 0],
+}
 
 
-def create_bias_patterns(n_classes=10, n_pixels=N_PIXELS_PER_CLASS,
-                         img_size=28, seed=42):
-    """Return {class_id: (n_pixels, 2) ndarray of (row, col)} positions."""
-    rng = np.random.RandomState(seed)
-    patterns = {}
-    for cls in range(n_classes):
-        rows = rng.randint(0, img_size, size=n_pixels)
-        cols = rng.randint(0, img_size, size=n_pixels)
-        patterns[cls] = np.stack([rows, cols], axis=1)
-    return patterns
+def create_masks(images, threshold=BG_THRESHOLD):
+    """1 = foreground (digit), 0 = background. Input: (N, 28, 28)"""
+    return (images > threshold).astype(np.float32)
 
 
-def add_positional_bias(images, labels, patterns, bias_prob=BIAS_PROB,
-                        rng=None):
+def to_3channel(images):
+    """(N, 28, 28) grayscale -> (N, 28, 28, 3)"""
+    return np.stack([images, images, images], axis=-1)
+
+
+def create_patch_positions(n_classes=10, n_patches=N_PATCHES,
+                           patch_size=PATCH_SIZE, img_size=28, seed=42):
     """
-    Insert white pixels at class-correlated background positions.
+    Assign fixed patch positions (top-left corners) for each class.
+    Patches are placed in the outer border region where digits rarely appear.
+    """
+    rng = np.random.RandomState(seed)
+    margin = patch_size
 
-    Parameters
-    ----------
-    images   : (N, 28, 28) float32 [0,1] grayscale
-    labels   : (N,) int
-    patterns : dict  class -> (K, 2) positions
-    bias_prob: probability of using the true-class pattern
-    rng      : RandomState for reproducibility
+    # Candidates: positions in the outer border (6px from edge)
+    border = 6
+    candidates = []
+    for r in range(0, img_size - patch_size):
+        for c in range(0, img_size - patch_size):
+            # Center of patch
+            cr, cc = r + patch_size // 2, c + patch_size // 2
+            if cr < border or cr >= img_size - border or cc < border or cc >= img_size - border:
+                candidates.append((r, c))
 
-    Returns (N, 3, 28, 28) float32
+    rng.shuffle(candidates)
+
+    total_needed = n_classes * n_patches
+    assert len(candidates) >= total_needed, \
+        f"Not enough positions ({len(candidates)}) for {total_needed}"
+
+    positions = {}
+    for cls in range(n_classes):
+        start = cls * n_patches
+        positions[cls] = candidates[start:start + n_patches]
+    return positions
+
+
+def add_patch_bias(images_gray, labels, masks, positions,
+                   patch_size=PATCH_SIZE, bias_prob=BIAS_PROB, rng=None):
+    """
+    Add colored patches at fixed positions on background pixels only.
+
+    Args:
+        images_gray: (N, 28, 28) float32, [0, 1]
+        labels: (N,) int
+        masks: (N, 28, 28) float32, binary (1=foreground)
+        positions: dict {class: [(r,c), ...]}
+    Returns:
+        (N, 28, 28, 3) float32, [0, 1]
     """
     if rng is None:
         rng = np.random.RandomState(0)
 
-    out = np.stack([images, images, images], axis=1).copy()
+    out = to_3channel(images_gray)
 
-    for i in range(len(images)):
+    for i in range(len(images_gray)):
         label = int(labels[i])
         if rng.random() < bias_prob:
-            pts = patterns[label]
+            cls_for_bias = label
         else:
-            pts = patterns[rng.randint(0, len(patterns))]
+            cls_for_bias = rng.randint(0, 10)
 
-        for r, c in pts:
-            if images[i, r, c] < BG_THRESHOLD:
-                out[i, :, r, c] = 1.0
+        color = np.array(CLASS_COLORS[cls_for_bias], dtype=np.float32) / 255.0
+        patches = positions[cls_for_bias]
+
+        for (pr, pc) in patches:
+            for dr in range(patch_size):
+                for dc in range(patch_size):
+                    r, c = pr + dr, pc + dc
+                    if 0 <= r < 28 and 0 <= c < 28:
+                        if masks[i, r, c] < 0.5:  # background only
+                            out[i, r, c, :] = color
 
     return out
 
 
-def make_unbiased(images):
-    """Grayscale -> 3-channel, no bias."""
-    return np.stack([images, images, images], axis=1).copy()
+def add_confounding_bias(images_gray, labels, masks, positions,
+                         n_classes=10, rng=None):
+    """Bias with shifted labels."""
+    shifted = (labels + n_classes // 2) % n_classes
+    return add_patch_bias(images_gray, shifted, masks, positions,
+                          bias_prob=1.0, rng=rng)
 
 
-def create_masks(images, threshold=0.1):
-    """1 = foreground (digit), 0 = background."""
-    return (images > threshold).astype(np.float32)
+def make_unbiased_3ch(images_gray):
+    """No bias, just 3 channel."""
+    return to_3channel(images_gray)
 
 
-def save_h5(path, imgs, lbls, msks):
+def save_h5(path, imgs_3ch, lbls, msks):
+    """Save as (N, 3, H, W) channel-first."""
+    images_chw = np.transpose(imgs_3ch, (0, 3, 1, 2)).astype(np.float32)
     with h5py.File(path, 'w') as f:
-        f.create_dataset('images', data=imgs, dtype='float32')
+        f.create_dataset('images', data=images_chw, dtype='float32')
         f.create_dataset('labels', data=lbls, dtype='int64')
         f.create_dataset('masks', data=msks, dtype='float32')
     mb = os.path.getsize(path) / 1e6
-    print(f"  -> {path}  shape={imgs.shape}  ({mb:.0f} MB)")
+    print(f"  -> {path}  shape={images_chw.shape}  ({mb:.0f} MB)")
 
 
 def main():
@@ -117,9 +168,14 @@ def main():
         test=(test_img, test_lbl),
     )
 
-    patterns = create_bias_patterns(seed=42)
-    print(f"Bias patterns: {N_PIXELS_PER_CLASS} random positions per class "
-          f"(white pixels on background)\n")
+    positions = create_patch_positions(seed=42)
+
+    print(f"Bias: {N_PATCHES} colored patches of {PATCH_SIZE}x{PATCH_SIZE} per class")
+    print(f"~{N_PATCHES * PATCH_SIZE * PATCH_SIZE} colored pixels per image")
+    print("Colors per class:")
+    for cls, color in CLASS_COLORS.items():
+        print(f"  Class {cls}: RGB{tuple(color)}")
+    print()
 
     fname_b = dict(train='train.h5py', val='val.h5py', test='test.h5py')
     fname_u = dict(train='trainUnbiased.h5py', val='valUnbiased.h5py',
@@ -128,33 +184,30 @@ def main():
 
     for name, (imgs, lbls) in splits.items():
         masks = create_masks(imgs)
-        print(f"[{name}] biased ...")
-        biased = add_positional_bias(
-            imgs, lbls, patterns,
-            rng=np.random.RandomState(seeds[name]))
+
+        print(f"[{name}] biased (colored patches) ...")
+        biased = add_patch_bias(imgs, lbls, masks, positions,
+                                rng=np.random.RandomState(seeds[name]))
         save_h5(os.path.join(data_dir, fname_b[name]), biased, lbls, masks)
 
         print(f"[{name}] unbiased ...")
-        save_h5(os.path.join(data_dir, fname_u[name]),
-                make_unbiased(imgs), lbls, masks)
+        unbiased = make_unbiased_3ch(imgs)
+        save_h5(os.path.join(data_dir, fname_u[name]), unbiased, lbls, masks)
 
     masks_test = create_masks(test_img)
 
     print("\nbiasedTest ...")
-    bt = add_positional_bias(test_img, test_lbl, patterns,
-                             rng=np.random.RandomState(10))
-    save_h5(os.path.join(data_dir, 'biasedTest.h5py'),
-            bt, test_lbl, masks_test)
+    bt = add_patch_bias(test_img, test_lbl, masks_test, positions,
+                        rng=np.random.RandomState(10))
+    save_h5(os.path.join(data_dir, 'biasedTest.h5py'), bt, test_lbl, masks_test)
 
-    print("confoundingTest (reversed bias) ...")
-    shifted = (test_lbl + 5) % 10
-    ct = add_positional_bias(test_img, shifted, patterns,
-                             rng=np.random.RandomState(20))
-    save_h5(os.path.join(data_dir, 'confoundingTest.h5py'),
-            ct, test_lbl, masks_test)
+    print("confoundingTest (shifted colors) ...")
+    ct = add_confounding_bias(test_img, test_lbl, masks_test, positions,
+                              rng=np.random.RandomState(20))
+    save_h5(os.path.join(data_dir, 'confoundingTest.h5py'), ct, test_lbl, masks_test)
 
     print("\n" + "=" * 58)
-    print(" Done!  Bias = positional white pixels (paper-style)")
+    print(f" Done! Bias = {N_PATCHES}x {PATCH_SIZE}x{PATCH_SIZE} colored patches")
     print("=" * 58)
 
 

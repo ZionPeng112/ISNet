@@ -1,8 +1,8 @@
 import torch
 import torch.nn as nn
-from . import ISNetFunctionsZe as f
-from . import LRPDenseNetZe as LRPDenseNet
-from . import globalsZe as globals
+import ISNetFunctionsZe as f
+import LRPDenseNetZe as LRPDenseNet
+import globalsZe as globals
 import re
 
 

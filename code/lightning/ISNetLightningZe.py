@@ -256,7 +256,7 @@ class ISNetLgt(pl.LightningModule):
                                                        randomLogit=randomLogit)
 
             elif('VGG' in self.classifierDNN.__class__.__name__):
-                if (positive or ignore):
+                if (False or ignore):
                     raise ValueError('not implemented')
                 self.LRPBlock=ISNetLayers._LRPVGG(self.classifierDNN,e=e,Zb=Zb,rule=rule,
                                                        multiple=multiple,selective=selective,
@@ -315,6 +315,8 @@ class ISNetLgt(pl.LightningModule):
             self.increaseP=None
             
         self.tuneCut=False
+        self._val_step_outputs = []    # 新增
+        self._test_step_outputs = []   # 新增
         
         
         
@@ -455,11 +457,10 @@ class ISNetLgt(pl.LightningModule):
                                                heatmaps=heatmaps,masks=masks)
                 loss=(1-self.P)*cLoss+self.P*hLoss
 
-                self.log('train_loss', {'Classifier':cLoss,
-                                        'Heatmap':hLoss,
-                                        'Sum':loss},                     
-                         on_epoch=True)
-
+                self.log('train_loss_Classifier', cLoss, on_epoch=True)
+                self.log('train_loss_Heatmap', hLoss, on_epoch=True)
+                self.log('train_loss', loss, on_epoch=True)
+                
             else:#Common DenseNet
                 inputs,labels=train_batch
                 logits=self.forward(inputs)
@@ -497,131 +498,98 @@ class ISNetLgt(pl.LightningModule):
             loss=self.compound_loss(logits,labels=labels)
             
         if dataloader_idx==0:
-            return {'iidLoss':loss}
+            out = {'iidLoss':loss}
         if dataloader_idx==1:
             self.heat=tmp
-            return {'oodLoss':loss}
+            out = {'oodLoss':loss}
+        self._val_step_outputs.append(out)
+        return out
 
-    def validation_step_end(self, batch_parts):
+    def on_validation_epoch_end(self):
+        validation_step_outputs = self._val_step_outputs
+        if len(validation_step_outputs) == 0:
+            return
         
-        if 'iidLoss' in list(batch_parts.keys()):
-            lossType='iidLoss'
-        elif 'oodLoss' in list(batch_parts.keys()):
-            lossType='oodLoss'
-        else:
-            raise ValueError('Unrecognized loss')
-            
-        if(batch_parts[lossType].dim()>1):
-            losses=batch_parts[lossType]
-            return {lossType: torch.mean(losses,dim=0)}
-        else:
-            return batch_parts
-
-    def validation_epoch_end(self, validation_step_outputs):
+        # 按 loss 类型分组
+        grouped = {}
         for item in validation_step_outputs:
-            try:
-                lossType=list(item[0].keys())[0]
-                loss=item[0][lossType].unsqueeze(0)
-            except:
-                lossType=list(item.keys())[0]
-                loss=item[lossType].unsqueeze(0)
-            for i,out in enumerate(item,0):
-                if(i!=0):
-                    loss=torch.cat((loss,out[lossType].unsqueeze(0)),dim=0)
-            self.log('val_'+lossType,torch.mean(loss,dim=0),
-                     on_epoch=True,sync_dist=True)
-            
-        self.valEpochHLoss=0
-        self.valEpochCLoss=0
-        self.valCount=0
-    
-    def test_step(self,test_batch,batch_idx):
-        #data format: channel first
+            for key in item:
+                if key not in grouped:
+                    grouped[key] = []
+                grouped[key].append(item[key])
         
+        for lossType, losses in grouped.items():
+            stacked = torch.stack(losses, dim=0)
+            self.log('val_' + lossType, torch.mean(stacked),
+                     on_epoch=True, sync_dist=True)
+        
+        self.valEpochHLoss = 0
+        self.valEpochCLoss = 0
+        self.valCount = 0
+        self._val_step_outputs.clear()
+
+    
+    
+    def test_step(self, test_batch, batch_idx):
         if self.testLoss:
             if self.heat:
-                inputs,masks,labels=test_batch
-                logits,heatmaps=self.forward(inputs)
-                cLoss,hLoss=self.compound_loss(logits,labels=labels,
-                                               heatmaps=heatmaps,masks=masks)
-                return {'pred': logits.detach(), 'labels': labels,
-                        'cLoss': cLoss.detach(), 'hLoss': hLoss.detach()}
+                inputs, masks, labels = test_batch
+                logits, heatmaps = self.forward(inputs)
+                cLoss, hLoss = self.compound_loss(logits, labels=labels,
+                                                  heatmaps=heatmaps, masks=masks)
+                out = {'pred': logits.detach(), 'labels': labels,
+                       'cLoss': cLoss.detach(), 'hLoss': hLoss.detach()}
             else:
-                inputs,labels=test_batch
-                logits=self.forward(inputs)
-                cLoss=self.compound_loss(logits,labels=labels)
-                return {'pred': logits.detach(), 'labels': labels,
-                        'cLoss': cLoss.detach(),
-                        'hLoss': torch.zeros(cLoss.shape).type_as(cLoss)}
-        elif (self.heat):#ISNet
-            inputs,masks,labels=test_batch
-            logits,heatmaps=self.forward(inputs)
-            return {'pred': logits.detach(), 'labels': labels,
-                    'images': inputs.cpu().float().detach(),
-                    'heatmaps': heatmaps.cpu().float().detach()}
-
-        else:#Common DenseNet
-            inputs,labels=test_batch
-            logits=self.forward(inputs)
-            return {'pred': logits, 'labels': labels}
-            
-
-    def test_step_end(self, batch_parts):
-        if(batch_parts['pred'].dim()>2):
-            logits=batch_parts['pred']
-            labels=batch_parts['labels']
-            if (not self.heat):
-                return {'pred': logits.view(logits.shape[0]*logits.shape[1],logits.shape[-1]),
-                        'labels': labels.view(labels.shape[0]*labels.shape[1],labels.shape[-1])}
-            elif self.testLoss:
-                cLoss=batch_parts['cLoss']
-                hLoss=batch_parts['hLoss']
-                #print(cLoss.shape)
-                return {'pred': logits.view(logits.shape[0]*logits.shape[1],logits.shape[-1]),
-                        'labels': labels.view(labels.shape[0]*labels.shape[1],labels.shape[-1]),
-                        'cLoss': cLoss.view(cLoss.shape[0]*cLoss.shape[1],cLoss.shape[-1]), 
-                        'hLoss': hLoss.view(hLoss.shape[0]*hLoss.shape[1],hLoss.shape[-1])}
-            else:
-                images=batch_parts['images']
-                heatmaps=batch_parts['heatmaps']
-                return {'pred': logits.view(logits.shape[0]*logits.shape[1],logits.shape[2]),
-                        'labels': labels.view(labels.shape[0]*labels.shape[1],labels.shape[-1]),
-                        'images': images.view(images.shape[0]*images.shape[1],images.shape[2],
-                                              images.shape[3],images.shape[4]),
-                        'heatmaps': heatmaps.view(heatmaps.shape[0]*heatmaps.shape[1],
-                                                  heatmaps.shape[2],
-                                                  heatmaps.shape[3],heatmaps.shape[4],
-                                                  heatmaps.shape[5])}
+                inputs, labels = test_batch
+                logits = self.forward(inputs)
+                cLoss = self.compound_loss(logits, labels=labels)
+                out = {'pred': logits.detach(), 'labels': labels,
+                       'cLoss': cLoss.detach(),
+                       'hLoss': torch.zeros(cLoss.shape).type_as(cLoss)}
+        elif self.heat:
+            inputs, masks, labels = test_batch
+            logits, heatmaps = self.forward(inputs)
+            out = {'pred': logits.detach(), 'labels': labels,
+                   'images': inputs.cpu().float().detach(),
+                   'heatmaps': heatmaps.cpu().float().detach()}
         else:
-            return batch_parts
-
-    def test_epoch_end(self, test_step_outputs):
-        pred=test_step_outputs[0]['pred']
-        labels=test_step_outputs[0]['labels']
-        if self.testLoss:
-            cLoss=test_step_outputs[0]['cLoss'].unsqueeze(0)
-            hLoss=test_step_outputs[0]['hLoss'].unsqueeze(0)
-        elif (self.heat):
-            images=test_step_outputs[0]['images']
-            heatmaps=test_step_outputs[0]['heatmaps']
+            inputs, labels = test_batch
+            logits = self.forward(inputs)
+            out = {'pred': logits, 'labels': labels}
+        
+        self._test_step_outputs.append(out)
+        return out
             
-        for i,out in enumerate(test_step_outputs,0):
-            if (i!=0):
-                pred=torch.cat((pred,out['pred']),dim=0)
-                labels=torch.cat((labels,out['labels']),dim=0)
+    def on_test_epoch_end(self):
+        test_step_outputs = self._test_step_outputs
+        pred = test_step_outputs[0]['pred']
+        labels = test_step_outputs[0]['labels']
+        if self.testLoss:
+            cLoss = test_step_outputs[0]['cLoss'].unsqueeze(0)
+            hLoss = test_step_outputs[0]['hLoss'].unsqueeze(0)
+        elif self.heat:
+            images = test_step_outputs[0]['images']
+            heatmaps = test_step_outputs[0]['heatmaps']
+
+        for i, out in enumerate(test_step_outputs, 0):
+            if i != 0:
+                pred = torch.cat((pred, out['pred']), dim=0)
+                labels = torch.cat((labels, out['labels']), dim=0)
                 if self.testLoss:
-                    cLoss=torch.cat((cLoss,out['cLoss'].unsqueeze(0)),dim=0)
-                    hLoss=torch.cat((hLoss,out['hLoss'].unsqueeze(0)),dim=0)
-                elif (self.heat):
-                    images=torch.cat((images,out['images']),dim=0)
-                    heatmaps=torch.cat((heatmaps,out['heatmaps']),dim=0)
-                
+                    cLoss = torch.cat((cLoss, out['cLoss'].unsqueeze(0)), dim=0)
+                    hLoss = torch.cat((hLoss, out['hLoss'].unsqueeze(0)), dim=0)
+                elif self.heat:
+                    images = torch.cat((images, out['images']), dim=0)
+                    heatmaps = torch.cat((heatmaps, out['heatmaps']), dim=0)
+
         if self.testLoss:
-            self.TestResults=pred,labels,cLoss.mean().item(),hLoss.mean().item()
-        elif (self.heat):
-            self.TestResults=pred,labels,images,heatmaps
+            self.TestResults = pred, labels, cLoss.mean().item(), hLoss.mean().item()
+        elif self.heat:
+            self.TestResults = pred, labels, images, heatmaps
         else:
-            self.TestResults=pred,labels
+            self.TestResults = pred, labels
+        self._test_step_outputs.clear()
+    
             
     def returnBackbone(self):
         model=self.classifierDNN

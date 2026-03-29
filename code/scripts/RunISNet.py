@@ -1,3 +1,4 @@
+from sklearn.metrics import f1_score
 import torch.optim as optim
 import torch
 import torch.nn as nn
@@ -11,34 +12,57 @@ import random
 from torch.utils.data import Dataset, DataLoader
 import time
 import copy
-import numpy as np
 import matplotlib
 import math
 import warnings
-import SingleLabelEval as SLE
+import json
+from utils import SingleLabelEval as SLE
 import pytorch_lightning as pl
 from pytorch_lightning import loggers as pl_loggers
 from pytorch_lightning.callbacks import ModelCheckpoint
 import h5py
 from argparse import ArgumentParser
 import torch.utils.data as Tdata
+import numpy as np
+import pickle
+torch.serialization.add_safe_globals([np._core.multiarray.scalar, np.dtype, type(np.dtype(np.float64))])
 
 
 import sys
-import locations
+from utils import locations
 sys.path.append(locations.ISNet)
 TrainedPath=locations.TrainedPath
 
 
-import ISNetFunctionsZe as IsNet
-import LRPDenseNetZe as LRPDenseNet
-import ISNetLayersZe as LRPL
-import ISNetLightningZe as ISNetLightning
+sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'core'))
+from lightning import ISNetLightningZe as ISNetLightning
+
+from core import ISNetFunctionsZe as IsNet
+from core import LRPDenseNetZe as LRPDenseNet
+from core import ISNetLayersZe as LRPL
+from lightning import ISNetLightningZe as ISNetLightning
 
 os.environ["CUBLAS_WORKSPACE_CONFIG"]=":4096:8"
 torch.backends.cudnn.deterministic = True
-torch.use_deterministic_algorithms(True)
+torch.use_deterministic_algorithms(True, warn_only=True)
+from pytorch_lightning.callbacks import TQDMProgressBar, Callback
 
+def parse_P(raw):
+    raw = str(raw).strip()
+    if '{' in raw:
+        d = json.loads(raw)
+        return {int(k): float(v) for k, v in d.items()}
+    return float(raw)
+
+class EpochPrintCallback(Callback):
+    def on_train_epoch_end(self, trainer, pl_module):
+        m = trainer.callback_metrics
+        parts = [f"Epoch {trainer.current_epoch + 1}/{trainer.max_epochs}"]
+        for key in ['train_loss', 'val_iidLoss']:
+            v = m.get(key)
+            if v is not None:
+                parts.append(f"{key}={v:.4f}")
+        print(f"\n[进度] {' | '.join(parts)}", flush=True)
 
         
 def InterpretArgs(hparams):
@@ -177,16 +201,16 @@ def main(hparams):
                                        randomLogit=(hparams.random=='1'),
                                        alternativeForeground=hparams.alternativeForeground)
         net.initTuneCut(epochs=int(hparams.tuneCutEpochs))
-        trainer=pl.Trainer(precision=precision,callbacks=None,
+        trainer=pl.Trainer(precision=precision,callbacks=[TQDMProgressBar(), EpochPrintCallback()],
                            gradient_clip_val=float(hparams.clip),
                            accelerator=hparams.accelerator,devices=device,
                            max_epochs=int(hparams.tuneCutEpochs),
-                           strategy=hparams.strategy,
+                           strategy=hparams.strategy if hparams.strategy else 'auto',
                            num_nodes=int(hparams.nodes),
-                           auto_select_gpus=True,
+                           
                            logger=False,
-                           auto_lr_find=False,
-                           deterministic=True)
+                           
+                           deterministic='warn')
         trainer.fit(net,trainingLoader,validatingLoader)
         cut,cut2,means,stds=net.returnCut()
         #erase trained network
@@ -208,7 +232,7 @@ def main(hparams):
                                    pretrained=False,classes=10,
                                    heat=(hparams.heat=='1'),e=float(hparams.e),
                                    Zb=(hparams.Zb=='1'),
-                                   LR=float(hparams.lr),P=float(hparams.P),optim='SGD',
+                                   LR=float(hparams.lr),P=parse_P(hparams.P),optim='SGD',
                                    A=float(hparams.A),B=float(hparams.B),d=float(hparams.d),
                                    E=float(hparams.Ea),
                                    selective=(hparams.selective=='1'),
@@ -250,15 +274,15 @@ def main(hparams):
         checkpoint=hparams.checkpoint
         
     if(hparams.train=='1'):
-        trainer=pl.Trainer(precision=precision,callbacks=[checkpoint_callback],
+        trainer=pl.Trainer(precision=precision,callbacks=[checkpoint_callback, TQDMProgressBar(), EpochPrintCallback()],
                            gradient_clip_val=float(hparams.clip),
                            accelerator=hparams.accelerator,devices=device,
-                           max_epochs=int(hparams.epochs),strategy=hparams.strategy,
+                           max_epochs=int(hparams.epochs),strategy=hparams.strategy if hparams.strategy else 'auto',
                            num_nodes=int(hparams.nodes),
-                           auto_select_gpus=True,
+                           
                            logger=tb_logger,
-                           auto_lr_find=findLr,
-                           deterministic=True
+                           
+                           deterministic='warn'
                           )
 
         if (findLr):
@@ -272,9 +296,16 @@ def main(hparams):
         trainer.fit(net,trainingLoader,validatingLoader,ckpt_path=checkpoint)
     else:
         trainer=pl.Trainer(precision=precision,accelerator=hparams.accelerator,devices=device,
-                           strategy=hparams.strategy,num_nodes=1,
-                           auto_select_gpus=True)
-        net=net.load_from_checkpoint(checkpoint)
+                           strategy=hparams.strategy if hparams.strategy else 'auto',num_nodes=1,
+                           )
+        net=ISNetLightning.ISNetLgt.load_from_checkpoint(checkpoint)
+
+    # 加载 best checkpoint
+    if hparams.train == '1' and checkpoint_callback.best_model_path:
+        print(f'Loading best model: {checkpoint_callback.best_model_path}')
+        net = ISNetLightning.ISNetLgt.load_from_checkpoint(
+            checkpoint_callback.best_model_path
+        )
 
     #test:
     net.eval()
@@ -287,13 +318,17 @@ def main(hparams):
         testingLoader=Tdata.DataLoader(testSet,batch_size=4,shuffle=False,
                                        num_workers=1)
         if(hparams.train=='1'):
-            trainer.test(dataloaders=testingLoader)
+            trainer.test(net,dataloaders=testingLoader)
         else:
             trainer.test(net,dataloaders=testingLoader)
         pred,labels=net.TestResults
         pred,labels=torch.nan_to_num(pred).float(),labels.float()
         acc=SLE.Acc(pred,labels)
+        pred_labels = pred.argmax(dim=1).cpu().numpy()
+        true_labels = labels.cpu().numpy()
+        maf1 = f1_score(true_labels, pred_labels, average='macro')
         print(NetName+' Acc:',acc)
+        print(NetName + ' MAF1:', maf1)
         
         
     for i in list(range(5)):
@@ -303,13 +338,17 @@ def main(hparams):
     testingLoader=Tdata.DataLoader(testSet,batch_size=4,shuffle=False,
                                    num_workers=1)
     if(hparams.train=='1'):
-        trainer.test(dataloaders=testingLoader)
+        trainer.test(net,dataloaders=testingLoader)
     else:
         trainer.test(net,dataloaders=testingLoader)
     pred,labels=net.TestResults
     pred,labels=torch.nan_to_num(pred).float(),labels.float()
     acc=SLE.Acc(pred,labels)
+    pred_labels = pred.argmax(dim=1).cpu().numpy()
+    true_labels = labels.cpu().numpy()
+    maf1 = f1_score(true_labels, pred_labels, average='macro')
     print(NetName+' Acc:',acc)
+    print(NetName + ' MAF1:', maf1)
     
     
     for i in list(range(5)):
@@ -319,13 +358,17 @@ def main(hparams):
     testingLoader=Tdata.DataLoader(testSet,batch_size=4,shuffle=False,
                                    num_workers=1)
     if(hparams.train=='1'):
-        trainer.test(dataloaders=testingLoader)
+        trainer.test(net,dataloaders=testingLoader)
     else:
         trainer.test(net,dataloaders=testingLoader)
     pred,labels=net.TestResults
     pred,labels=torch.nan_to_num(pred).float(),labels.float()
     acc=SLE.Acc(pred,labels)
+    pred_labels = pred.argmax(dim=1).cpu().numpy()
+    true_labels = labels.cpu().numpy()
+    maf1 = f1_score(true_labels, pred_labels, average='macro')
     print(NetName+' Acc:',acc)
+    print(NetName + ' MAF1:', maf1)
 
 
 
