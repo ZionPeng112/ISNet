@@ -45,7 +45,14 @@ from lightning import ISNetLightningZe as ISNetLightning
 os.environ["CUBLAS_WORKSPACE_CONFIG"]=":4096:8"
 torch.backends.cudnn.deterministic = True
 torch.use_deterministic_algorithms(True, warn_only=True)
-from pytorch_lightning.callbacks import TQDMProgressBar, Callback
+from pytorch_lightning.callbacks import Callback
+
+
+def tprint(*args, **kwargs):
+    """带时间戳的 print，格式: [YYYY-MM-DD HH:MM:SS] ..."""
+    ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    print(f"[{ts}]", *args, **kwargs, flush=True)
+
 
 def parse_P(raw):
     raw = str(raw).strip()
@@ -58,11 +65,11 @@ class EpochPrintCallback(Callback):
     def on_train_epoch_end(self, trainer, pl_module):
         m = trainer.callback_metrics
         parts = [f"Epoch {trainer.current_epoch + 1}/{trainer.max_epochs}"]
-        for key in ['train_loss', 'val_iidLoss']:
+        for key in ['train_loss','train_loss_Classifier', 'train_loss_Heatmap', 'val_iidLoss']:
             v = m.get(key)
             if v is not None:
                 parts.append(f"{key}={v:.4f}")
-        print(f"\n[进度] {' | '.join(parts)}", flush=True)
+        tprint(" | ".join(parts))
 
         
 def InterpretArgs(hparams):
@@ -128,12 +135,31 @@ class MNISTDatset(Dataset):
         else:
             return image,label
     
+class Tee:
+    """同时写入终端和文件"""
+    def __init__(self, *streams):
+        self.streams = streams
+    def write(self, msg):
+        for s in self.streams:
+            s.write(msg)
+            s.flush()
+    def flush(self):
+        for s in self.streams:
+            s.flush()
 
 def main(hparams):
     #unbiased ISNet
     
-    NetName=hparams.name   
-    print(NetName)
+    timestamp = time.strftime("%Y%m%d_%H%M%S")
+    NetName = f"{hparams.name}_{timestamp}"
+    # 自动将stdout/stderr写入同名日志文件
+    log_file = f"{hparams.name}_{timestamp}.log"
+    import sys
+    file_handler = open(log_file, 'w')
+    sys.stdout = Tee(sys.stdout, file_handler)
+    sys.stderr = Tee(sys.stderr, file_handler)
+    
+    tprint(f"Start | NetName={NetName}")
     batch,device,findLr,heat,bias=InterpretArgs(hparams)
 
     trainSet=MNISTDatset('train',masks=heat,bias=bias)
@@ -178,12 +204,12 @@ def main(hparams):
                 cut2={'input':[1000.0,1000.0]}
         
     if(hparams.train=='1' and (hparams.cut=='tune') and (hparams.continuing=='0')): 
-        print('Cut tunning started')
+        tprint("Cut tuning started")
         #train standard DNN (without heatmap loss) to get standard heatmap values range
         net=ISNetLightning.ISNetLgt(architecture=hparams.backbone,
                                        dropout=(hparams.dropout=='1'),
                                        multiLabel=False,
-                                       pretrained=False,classes=10,
+                                       pretrained=(hparams.pretrained=='1'),classes=int(hparams.classes),
                                        heat=(hparams.heat=='1'),e=float(hparams.e),
                                        Zb=(hparams.Zb=='1'),
                                        LR=float(hparams.lr),optim='SGD',
@@ -201,26 +227,22 @@ def main(hparams):
                                        randomLogit=(hparams.random=='1'),
                                        alternativeForeground=hparams.alternativeForeground)
         net.initTuneCut(epochs=int(hparams.tuneCutEpochs))
-        trainer=pl.Trainer(precision=precision,callbacks=[TQDMProgressBar(), EpochPrintCallback()],
+        trainer=pl.Trainer(precision=precision,
+                           callbacks=[EpochPrintCallback()],
+                           enable_progress_bar=False,
                            gradient_clip_val=float(hparams.clip),
                            accelerator=hparams.accelerator,devices=device,
                            max_epochs=int(hparams.tuneCutEpochs),
                            strategy=hparams.strategy if hparams.strategy else 'auto',
                            num_nodes=int(hparams.nodes),
-                           
                            logger=False,
-                           
                            deterministic='warn')
         trainer.fit(net,trainingLoader,validatingLoader)
         cut,cut2,means,stds=net.returnCut()
         #erase trained network
         del net
         del trainer
-        print('cut values: ',cut)
-        print('cut2 values: ',cut2)
-        print('heatmaps sum mean value: ',means)
-        print('heatmaps sum std value: ',stds)
-        print('Cut tunning finished')
+        tprint(f"Cut tuning finished | cut={cut} | cut2={cut2} | mean={means} | std={stds}")
         os.makedirs(TrainedPath+'/'+NetName, exist_ok=True)
         torch.save((cut,cut2,means,stds),TrainedPath+'/'+NetName+'/cut.py')
         
@@ -229,7 +251,7 @@ def main(hparams):
     net=ISNetLightning.ISNetLgt(architecture=hparams.backbone,
                                   dropout=(hparams.dropout=='1'),
                                   multiLabel=False,
-                                   pretrained=False,classes=10,
+                                   pretrained=(hparams.pretrained=='1'),classes=int(hparams.classes),
                                    heat=(hparams.heat=='1'),e=float(hparams.e),
                                    Zb=(hparams.Zb=='1'),
                                    LR=float(hparams.lr),P=parse_P(hparams.P),optim='SGD',
@@ -268,41 +290,68 @@ def main(hparams):
         os.makedirs('Logs/'+NetName+'/', exist_ok=True)
         
     
-    if(hparams.continuing=='1' and hparams.train=='1'):
-        checkpoint=TrainedPath+NetName+'/'+'last.ckpt'
+    # continuing=1: resume full trainer state (epoch/optimizer/scheduler)
+    # from ckpt_path. If --checkpoint is omitted, fall back to
+    # models/<name>/last.ckpt so users can pass a concrete run name.
+    if hparams.continuing == '1' and hparams.train == '1':
+        resume_checkpoint = hparams.checkpoint
+        if resume_checkpoint is None:
+            resume_checkpoint = os.path.join(TrainedPath, hparams.name, 'last.ckpt')
     else:
-        checkpoint=hparams.checkpoint
+        resume_checkpoint = None
+
+    # checkpoint here is used for warm-start or test-only loading.
+    checkpoint = hparams.checkpoint
         
     if(hparams.train=='1'):
-        trainer=pl.Trainer(precision=precision,callbacks=[checkpoint_callback, TQDMProgressBar(), EpochPrintCallback()],
+        trainer=pl.Trainer(precision=precision,
+                           callbacks=[checkpoint_callback, EpochPrintCallback()],
+                           enable_progress_bar=False,
                            gradient_clip_val=float(hparams.clip),
                            accelerator=hparams.accelerator,devices=device,
-                           max_epochs=int(hparams.epochs),strategy=hparams.strategy if hparams.strategy else 'auto',
+                           max_epochs=int(hparams.epochs),
+                           strategy=hparams.strategy if hparams.strategy else 'auto',
                            num_nodes=int(hparams.nodes),
-                           
                            logger=tb_logger,
-                           
                            deterministic='warn'
                           )
 
         if (findLr):
             trainer.tune(net,trainingLoader,validatingLoader)
             
-        if checkpoint is not None:
+        if resume_checkpoint is not None:
+            if not os.path.exists(resume_checkpoint):
+                raise FileNotFoundError(
+                    f"Resume checkpoint not found: {resume_checkpoint}. "
+                    "Pass --checkpoint <path/to/last.ckpt> or adjust --name."
+                )
             del net
-            net=ISNetLightning.ISNetLgt.load_from_checkpoint(checkpoint)
-            print('cut is:',net.cut,net.cut2)
+            net=ISNetLightning.ISNetLgt.load_from_checkpoint(resume_checkpoint)
+            net.heat=(hparams.heat=='1')
+            tprint(f"Resuming from checkpoint: {resume_checkpoint} | cut={net.cut} | cut2={net.cut2}")
+            trainer.fit(net,trainingLoader,validatingLoader,ckpt_path=resume_checkpoint)
+        else:
+            if checkpoint is not None:
+                if not os.path.exists(checkpoint):
+                    raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
+                del net
+                net=ISNetLightning.ISNetLgt.load_from_checkpoint(checkpoint)
+                net.heat=(hparams.heat=='1')
+                tprint(f"Loaded checkpoint | cut={net.cut} | cut2={net.cut2}")
 
-        trainer.fit(net,trainingLoader,validatingLoader,ckpt_path=checkpoint)
+            trainer.fit(net,trainingLoader,validatingLoader)
     else:
         trainer=pl.Trainer(precision=precision,accelerator=hparams.accelerator,devices=device,
+                           enable_progress_bar=False,
                            strategy=hparams.strategy if hparams.strategy else 'auto',num_nodes=1,
                            )
+        if checkpoint is None:
+            raise ValueError("--checkpoint is required when --train 0")
         net=ISNetLightning.ISNetLgt.load_from_checkpoint(checkpoint)
 
     # 加载 best checkpoint
     if hparams.train == '1' and checkpoint_callback.best_model_path:
-        print(f'Loading best model: {checkpoint_callback.best_model_path}')
+        tprint(f"Loading best model: {checkpoint_callback.best_model_path}")
         net = ISNetLightning.ISNetLgt.load_from_checkpoint(
             checkpoint_callback.best_model_path
         )
@@ -310,67 +359,29 @@ def main(hparams):
     #test:
     net.eval()
     net.heat=False
-    if(bias):
-        for i in list(range(5)):
-            print('')
-        print(NetName+' Test Biased')
-        testSet=MNISTDatset('test',masks=False,bias=True)
-        testingLoader=Tdata.DataLoader(testSet,batch_size=4,shuffle=False,
-                                       num_workers=1)
-        if(hparams.train=='1'):
-            trainer.test(net,dataloaders=testingLoader)
-        else:
-            trainer.test(net,dataloaders=testingLoader)
-        pred,labels=net.TestResults
-        pred,labels=torch.nan_to_num(pred).float(),labels.float()
-        acc=SLE.Acc(pred,labels)
+
+    test_trainer = pl.Trainer(precision=precision, accelerator=hparams.accelerator,
+                              devices=device, enable_progress_bar=False,
+                              strategy=hparams.strategy if hparams.strategy else 'auto',
+                              num_nodes=1, logger=False)
+
+    def run_test(name, bias_flag, confounding_flag=False):
+        tprint(f"Testing: {name}")
+        ts = MNISTDatset('test', masks=False, bias=bias_flag, confounding=confounding_flag)
+        tl = Tdata.DataLoader(ts, batch_size=4, shuffle=False, num_workers=1)
+        test_trainer.test(net, dataloaders=tl, verbose=False)
+        pred, labels = net.TestResults
+        pred, labels = torch.nan_to_num(pred).float(), labels.float()
+        acc = SLE.Acc(pred, labels)
         pred_labels = pred.argmax(dim=1).cpu().numpy()
         true_labels = labels.cpu().numpy()
         maf1 = f1_score(true_labels, pred_labels, average='macro')
-        print(NetName+' Acc:',acc)
-        print(NetName + ' MAF1:', maf1)
-        
-        
-    for i in list(range(5)):
-        print('')
-    print(NetName+' Test Unbiased')
-    testSet=MNISTDatset('test',masks=False,bias=False)
-    testingLoader=Tdata.DataLoader(testSet,batch_size=4,shuffle=False,
-                                   num_workers=1)
-    if(hparams.train=='1'):
-        trainer.test(net,dataloaders=testingLoader)
-    else:
-        trainer.test(net,dataloaders=testingLoader)
-    pred,labels=net.TestResults
-    pred,labels=torch.nan_to_num(pred).float(),labels.float()
-    acc=SLE.Acc(pred,labels)
-    pred_labels = pred.argmax(dim=1).cpu().numpy()
-    true_labels = labels.cpu().numpy()
-    maf1 = f1_score(true_labels, pred_labels, average='macro')
-    print(NetName+' Acc:',acc)
-    print(NetName + ' MAF1:', maf1)
-    
-    
-    for i in list(range(5)):
-        print('')
-    print(NetName+' Test Confounding')
-    testSet=MNISTDatset('test',masks=False,bias=True,confounding=True)
-    testingLoader=Tdata.DataLoader(testSet,batch_size=4,shuffle=False,
-                                   num_workers=1)
-    if(hparams.train=='1'):
-        trainer.test(net,dataloaders=testingLoader)
-    else:
-        trainer.test(net,dataloaders=testingLoader)
-    pred,labels=net.TestResults
-    pred,labels=torch.nan_to_num(pred).float(),labels.float()
-    acc=SLE.Acc(pred,labels)
-    pred_labels = pred.argmax(dim=1).cpu().numpy()
-    true_labels = labels.cpu().numpy()
-    maf1 = f1_score(true_labels, pred_labels, average='macro')
-    print(NetName+' Acc:',acc)
-    print(NetName + ' MAF1:', maf1)
+        tprint(f"{name} | Acc={acc:.4f} | MAF1={maf1:.4f}")
 
-
+    if bias:
+        run_test(f"{NetName} Biased", bias_flag=True)
+    run_test(f"{NetName} Unbiased", bias_flag=False)
+    run_test(f"{NetName} Confounding", bias_flag=True, confounding_flag=True)
 
 
 if __name__ == '__main__':
@@ -421,6 +432,8 @@ if __name__ == '__main__':
     parser.add_argument('--dropout', default='0')
     parser.add_argument('--penalizeAll', default='0')
     parser.add_argument('--dLoss', default='0.8')
+    parser.add_argument('--classes', default='10')
+    parser.add_argument('--pretrained', default='0')
     
     
     args=parser.parse_args()

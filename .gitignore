@@ -6,10 +6,30 @@
 # 数据集
 data/
 data_v2_densenet/
+data_standford_dog/
+data_stanford_dog_biased/
+data_v1_mnist/
+
+# 数据文件
+*.h5py
 
 # 训练日志
 logs/
 code/Logs/
+Logs/
+logs_*/
+logs_version*/
+lightning_logs/
+code/lightning_logs/
+
+# 训练与实验产物
+checkpoints/
+code/checkpoints/
+models/
+nohup.out
+heatmap_demo/*.png
+heatmap_demo/*.jpg
+heatmap_demo/*.jpeg
 
 # TensorBoard 事件文件
 *.tfevents.*
@@ -20,3 +40,10 @@ code/Logs/
 # Python 缓存
 __pycache__/
 *.pyc
+
+# Python 虚拟环境
+.venv/
+venv/
+
+# 本地 Node 二进制
+node-v22.14.0-linux-x64/

@@ -510,6 +510,7 @@ def getBackbone(architecture,dropout,classes,pretrained=False,VGGRemoveLastMaxpo
     Return Value:
         backbone DNN
     """
+    import torchvision
     if (architecture=='densenet121'):
         from core import LRPDenseNetZe as LRPDenseNet
         classifierDNN=LRPDenseNet.densenet121(pretrained=pretrained,
@@ -578,46 +579,46 @@ def getBackbone(architecture,dropout,classes,pretrained=False,VGGRemoveLastMaxpo
             raise ValueError('No pretrained weights for ResNet with fixup and 0 bias')
         classifierDNN=ZeroBiasResNetFixUp.fixup_resnet152(num_classes=classes)
     elif (architecture=='vgg11'):
-        self.classifierDNN=torchvision.models.vgg11(pretrained=pretrained,
+        classifierDNN=torchvision.models.vgg11(pretrained=pretrained,
                                                     num_classes=classes)
         if VGGRemoveLastMaxpool:
-            self.classifierDNN.features[-1]=torch.nn.Identity()
+            classifierDNN.features[-1]=torch.nn.Identity()
     elif (architecture=='vgg11_bn'):
-        self.classifierDNN=torchvision.models.vgg11_bn(pretrained=pretrained,
+        classifierDNN=torchvision.models.vgg11_bn(pretrained=pretrained,
                                                        num_classes=classes)    
         if VGGRemoveLastMaxpool:
-            self.classifierDNN.features[-1]=torch.nn.Identity()
+            classifierDNN.features[-1]=torch.nn.Identity()
     elif (architecture=='vgg16'):
-        self.classifierDNN=torchvision.models.vgg16(pretrained=pretrained,
+        classifierDNN=torchvision.models.vgg16(pretrained=pretrained,
                                                     num_classes=classes) 
         if VGGRemoveLastMaxpool:
-            self.classifierDNN.features[30]=torch.nn.Identity()
+            classifierDNN.features[30]=torch.nn.Identity()
     elif (architecture=='vgg16_bn'):
-        self.classifierDNN=torchvision.models.vgg16_bn(pretrained=pretrained,
+        classifierDNN=torchvision.models.vgg16_bn(pretrained=pretrained,
                                                        num_classes=classes) 
         if VGGRemoveLastMaxpool:
-            self.classifierDNN.features[-1]=torch.nn.Identity()
+            classifierDNN.features[-1]=torch.nn.Identity()
     elif (architecture=='vgg13'):
-        self.classifierDNN=torchvision.models.vgg13(pretrained=pretrained,
+        classifierDNN=torchvision.models.vgg13(pretrained=pretrained,
                                                     num_classes=classes) 
         if VGGRemoveLastMaxpool:
-            self.classifierDNN.features[-1]=torch.nn.Identity()
+            classifierDNN.features[-1]=torch.nn.Identity()
     elif (architecture=='vgg13_bn'):
-        self.classifierDNN=torchvision.models.vgg13_bn(pretrained=pretrained,
+        classifierDNN=torchvision.models.vgg13_bn(pretrained=pretrained,
                                                        num_classes=classes) 
         if VGGRemoveLastMaxpool:
-            self.classifierDNN.features[-1]=torch.nn.Identity()
+            classifierDNN.features[-1]=torch.nn.Identity()
     elif (architecture=='vgg19'):
-        self.classifierDNN=torchvision.models.vgg19(pretrained=pretrained,
+        classifierDNN=torchvision.models.vgg19(pretrained=pretrained,
                                                     num_classes=classes) 
         if VGGRemoveLastMaxpool:
-            self.classifierDNN.features[-1]=torch.nn.Identity()
+            classifierDNN.features[-1]=torch.nn.Identity()
 
     elif (architecture=='vgg19_bn'):
-        self.classifierDNN=torchvision.models.vgg19_bn(pretrained=pretrained,
+        classifierDNN=torchvision.models.vgg19_bn(pretrained=pretrained,
                                                        num_classes=classes) 
         if VGGRemoveLastMaxpool:
-            self.classifierDNN.features[-1]=torch.nn.Identity()
+            classifierDNN.features[-1]=torch.nn.Identity()
     else:
         raise ValueError('Architecture must be densenet, resnet or VGG')
 

@@ -173,8 +173,11 @@ class ISNetLgt(pl.LightningModule):
                 if VGGRemoveLastMaxpool:
                     self.classifierDNN.features[-1]=torch.nn.Identity()
             elif (architecture=='vgg19'):
-                self.classifierDNN=torchvision.models.vgg19(pretrained=pretrained,
-                                                            num_classes=classes) 
+                if pretrained:
+                    self.classifierDNN=torchvision.models.vgg19(pretrained=pretrained)
+                else:
+                    self.classifierDNN=torchvision.models.vgg19(pretrained=pretrained,
+                                                                num_classes=classes) 
                 if VGGRemoveLastMaxpool:
                     self.classifierDNN.features[-1]=torch.nn.Identity()
                     
@@ -196,7 +199,7 @@ class ISNetLgt(pl.LightningModule):
                                                         classes)
             elif ('ResNet' in self.classifierDNN.__class__.__name__):
                 self.classifierDNN.fc=nn.Linear(self.classifierDNN.fc.in_features,classes)
-            elif ('vgg' in self.classifierDNN.__class__.__name__):
+            elif ('VGG' in self.classifierDNN.__class__.__name__):
                 self.classifierDNN.classifier[-1]=nn.Linear(
                     self.classifierDNN.classifier[-1].in_features,classes)
             else:
